@@ -1,0 +1,434 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath, amssymb}
+\usepackage{tikz}
+\usetikzlibrary{positioning, arrows.meta}
+
+\usepackage{framed}
+\usepackage{xcolor}
+\let\oldquote=\quote
+\let\endoldquote=\endquote
+\colorlet{shadecolor}{cyan!8}
+\renewenvironment{quote}{\begin{shaded*}\begin{oldquote}}{\end{oldquote}\end{shaded*}}
+
+\setlength{\parindent}{0cm}
+\usepackage{geometry}
+\geometry{margin=1in}
+\title{Bayesian Belief Networks}
+\author{Alex Roman}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction}
+
+In this work, we propose a probabilistic framework for representing and updating beliefs about real-world claims based on multiple, noisy, and often redundant sources of evidence. The system we develop is designed to support the construction of belief graphs from real-world data sources such as news reports, eyewitness accounts, and sensor observations, where duplication, indirect testimony, and varying levels of reliability are unavoidable.
+At its core, our approach combines classical Bayesian inference with explicit causal structure, allowing both chains of dependent reports and multiple parallel sources of evidence to be incorporated into a unified representation. We emphasize formulations in odds and log-odds space, which allow belief updates to be expressed additively and transparently. This yields a system that remains fully interpretable while allowing belief networks to scale to complex real-world cases.
+The resulting framework naturally handles issues of conditional independence, correlated evidence, and duplication. It also admits useful structural parallels to neural network architectures, which may help inform future design and implementation choices. Our goal is to lay out the mathematical foundations clearly, with an eye toward eventual implementation on real datasets.
+
+\section{Warm up exercise}
+
+Consider the following situation:
+
+\begin{quote}
+    Joe earnestly claims he was abducted by aliens
+\end{quote}
+
+We can decompose this into:
+\begin{itemize}
+    \item Hypothesis $H$: Joe was abducted by aliens
+    \item Evidence $E$: Joe says $H$ happened
+\end{itemize}
+
+We have the simplest possible Bayesian Belief structure:
+
+\begin{center}
+\begin{tikzpicture}[node distance=1cm, ->, >=Stealth]
+
+% Nodes
+\node[draw, circle, thick, minimum size=7mm] (H) {$H$};
+\node[draw, rectangle, thick, left=of H, minimum size=7mm] (E) {$E$};
+
+% Edges
+\draw (H) -- (E);
+
+\end{tikzpicture}
+\end{center}
+
+The arrows in these diagrams indicate the direction of causation and should be read as ``causes." This may seem counterintuitive, but the event in question (the hypothesis) causes the evidence to exist: `aliens abducting Joe caused him to claim that he was abducted. Bayesian inference reverses causal conditional probabilities to compute anti-causal posteriors which allow us to recover information from evidence and incorporate prior information. Thus, our inference can be thought of swimming up stream against the direction of the arrows. To proceed with inference, we must estimate the relevant conditional probabilities:
+
+\begin{itemize}
+    \item The \textbf{prior probability} of the hypothesis $P(H)$, which reflects how plausible we find the hypothesis before considering the evidence.
+    \item The \textbf{likelihoods} $P(E \mid H)$ and $P(E \mid \neg H)$, which capture how likely we are to observe the evidence depending on whether the hypothesis is true or false.
+\end{itemize}
+
+For each of these assessments we must assume a certain frame of mind and make an educated guess of the probability. We may use whatever techniques we want to estimate these probabilities. In fact, we may think of this step as calling a \textit{probability-estimator module} which can be improved independently from this framework.
+
+\begin{itemize}
+    \item \textbf{Prior belief:} Here we assume the mindset we had prior to hearing Joe's claim, we think: Alien abductions are considered extremely unlikely. For reasons we shall see shortly, it is convenient to work with priors in terms of odds. For example, we may say the $O(H) = 10^{-3}$, meaning that it is 1000x more likely that Joe was not abducted by aliens than that he was. This implies $O(\neg H) = 10^3$.
+    
+    \item \textbf{Likelihood given \textit{H}:} If Joe really was abducted, it is very likely he would say so. We estimate $P(E \mid H) = 0.95$. This in turn implies $P(\neg E \mid H) = 0.05$ (The probability he we say nothing if he was \textit{actually} abducted by aliens).
+    
+    \item \textbf{Likelihood given not \textit{H}:} If Joe was \emph{not} abducted, he might still say he was, perhaps due to delusion or a joke. We might incorporate knowledge about Joe: for example, he has a history of playing practical jokes. We estimate $P(E \mid \neg H) = 0.10$. Again, that implies $P(\neg E \mid \neg H) = 0.90$
+\end{itemize}
+
+We can summarize these values in a conditional probability table:
+
+\begin{center}
+\begin{tabular}{|c|c|c|}
+\hline
+ & $H$ (abduction true) & $\neg H$ (abduction false) \\\hline
+$P(E=1 \mid \cdot)$ & 0.95 & 0.10 \\\hline
+$P(E=0 \mid \cdot)$ & 0.05 & 0.90 \\\hline
+\end{tabular}
+\end{center}
+
+This table encodes our model of how likely Joe is to make the claim, depending on the truth of the hypothesis.\footnote{Note that the columns always add to one since they are supposed to represent a complete and mutually exclusive set of outcomes conditional upon the same premise.} Now we can use Bayes' theorem to find our posterior odds:
+$$O(H \mid E) = O(H) \frac{P(E\mid H)}{P(E \mid \neg H)} = 10^{-3} \frac{0.95}{0.10} = 9.5\cdot 10^{-3},$$
+which implies a probability of $P(H \mid E) = 0.0094$, and you are remain skeptical that aliens abducted your friend. Note how simple the math of Bayes' theorem becomes when we work in terms of odds rather than probabilities!\footnote{It will become simpler still when we move to log-odds!}
+
+But what if Joe doesn’t say anything? That is, suppose we observe $\neg E$ rather than $E$. In this case, we must update on the complementary evidence, using:
+
+$$O(H \mid \neg E) = O(H) \cdot \frac{P(\neg E \mid H)}{P(\neg E \mid \neg H)} = 10^{-3} \cdot \frac{0.05}{0.90} \approx 5.6 \cdot 10^{-5}.$$
+
+This drops our belief in the hypothesis by an order of magnitude. This example illustrates an important point: to fully update on binary evidence, we must estimate both likelihoods under $E$ and under $\neg E$. It is not sufficient to only think about how likely the evidence is to occur. Instead, we must also ask: how likely is it that we would observe the absence of this evidence?
+
+\section{Propagating Belief Through a Chain of Claims}
+
+Let us now consider a slightly more complex evidential structure where our evidence is secondhand:
+
+\begin{quote}
+Bob says that Joe said he was abducted by aliens
+\end{quote}
+
+We can decompose this into:
+\begin{itemize}
+\item $H$: Joe was abducted by aliens
+\item $E_2$: Joe claims $H$
+\item $E_1$: Bob claims $E_2$
+\end{itemize}
+
+This gives rise to a causal structure with two evidential nodes:
+\begin{center}
+\begin{tikzpicture}[node distance=1.2cm, ->, >=Stealth]
+\node[draw, circle, thick, minimum size=7mm] (H) {$H$};
+\node[draw, rectangle, thick, left=of H] (E2) {$E_2$};
+\node[draw, rectangle, thick, left=of E2] (E1) {$E_1$};
+
+\draw (E2) -- (E1);
+\draw (H) -- (E2);
+\end{tikzpicture}
+\end{center}
+
+To reason about $H$ based on the indirect report $E_1$, we must consider the reliability of each link in the chain. Again, we enrich each arrow with a conditional probability table (CPT), which fully describes the evidential implication. Let's estimate some probabilities:
+
+We estimate the following conditional probability tables (CPTs):
+
+\vspace{12pt}
+
+\begin{center}
+\begin{minipage}{0.3\textwidth}
+\centering
+(Left Arrow)
+\vspace{2mm}
+\begin{tabular}{|c|c|c|}
+\hline
+                      & $E_2$ & $\neg E_2$ \\ \hline
+$P(\ E_1 \mid \cdot)$ & 0.90 & 0.05 \\ \hline
+$P(\neg E_1 \mid \cdot)$ & 0.10 & 0.95 \\ \hline
+\end{tabular}
+\end{minipage}
+\begin{minipage}{0.3\textwidth}
+\centering
+(Right Arrow)
+\vspace{2mm}
+\begin{tabular}{|c|c|c|}
+\hline
+& $H$ & $\neg H$ \\ \hline
+$P(\ E_2 \mid \cdot)$ & 0.95 & 0.05 \\ \hline
+$P(\neg E_2\mid \cdot)$ & 0.05 & 0.95 \\ \hline
+\end{tabular}
+\end{minipage}
+\end{center}
+
+\vspace{4mm}
+
+To compute $P(H \mid E_1)$, we apply the law of total probability:
+
+$$P(H \mid E_1) = \sum_{e_2}P(H \mid e_2) \cdot P(e_2 \mid E_1) = P(H \mid E_2) \cdot P(E_2 \mid E_1) + P(H \mid \neg E_2) \cdot P(\neg E_2 \mid E_1)$$
+
+This is a weighted average over the intermediate state $E_2$, where the weights are given by the probability of $E_2$ conditioned on $E_1$. In other words, we marginalize over the latent node $E_2$. These probabilities are all posteriors, and must themselves be inferred from the relevant conditional probability table. This is formally equivalent to matrix multiplication of the matrices of posteriors. Thus we find the 
+
+\textbf{[finish working out example...]}
+
+
+{
+% Let us define column vectors of probabilities conditioned on each evidential state, and let each CPT be represented as a matrix:
+
+% \begin{equation*}
+%     \mathbf{T}_A =
+%     \begin{bmatrix}
+%     0.90 & 0.05 \\
+%     0.10 & 0.95 \\
+%     \end{bmatrix}, \quad
+%     \mathbf{T}_B =
+%     \begin{bmatrix}
+%     0.95 & 0.05 \\
+%     0.05 & 0.95 \\
+%     \end{bmatrix}
+% \end{equation*}
+
+% Then the composite CPT $\mathbf{T}_{BA}$, describing $P(H \mid E_1)$ and $P(\neg H \mid E_1)$, is computed by matrix multiplication:
+
+% $$\mathbf{T}_{BA} = \mathbf{T}_B \cdot \mathbf{T}_A$$
+
+% \begin{equation*}
+%     \begin{bmatrix}
+%     0.95 & 0.05 \\
+%     0.05 & 0.95 \\
+%     \end{bmatrix}
+%     \cdot
+%     \begin{bmatrix}
+%     0.90 & 0.05 \\
+%     0.10 & 0.95 \\
+%     \end{bmatrix}
+%     =
+%     \begin{bmatrix}
+%     0.86 & 0.0975 \\
+%     0.14 & 0.9025 \\
+%     \end{bmatrix}
+% \end{equation*}
+
+% This new matrix expresses $P(H \mid E_1)$ and $P(H \mid \neg E_1)$ directly, without needing to explicitly compute or reason about the intermediate $E_2$. By chaining matrices along a causal graph, we propagate belief through a sequence of uncertain reports.
+
+% Next, we will translate this into log-odds space, revealing an even more elegant linear structure for Bayesian updates.
+}
+
+\section{Multiple Sources of Evidence}
+
+Now consider the following proposition:
+\begin{quote}
+Alice claims she saw an alien spaceship, Bob captured a grainy photo which might show the spaceship, and Charlie reports an unusual radar echo at the same time.
+\end{quote}
+
+Each of these observations constitutes a distinct piece of evidence regarding the underlying hypothesis:
+\begin{itemize}
+\item Hypothesis $H$: A spaceship was present.
+\item Evidence $E_A$: Alice’s visual report.
+\item Evidence $E_B$: Bob’s photo.
+\item Evidence $E_C$: Charlie’s radar report.
+\end{itemize}
+
+This structure produces the following belief graph:
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.5cm, ->, >=Stealth]
+\node[draw, circle, thick, minimum size=7mm] (H) {$H$};
+\node[draw, rectangle, thick, left=of H] (EB) {$E_B$};
+\node[draw, rectangle, thick, above=of EB, yshift=-10mm] (EA) {$E_A$};
+\node[draw, rectangle, thick, below=of EB, yshift= 10mm] (EC) {$E_C$};
+
+\draw (H) -- (EA);
+\draw (H) -- (EB);
+\draw (H) -- (EC);
+\end{tikzpicture}
+\end{center}
+
+\subsection{Assuming conditional independence}
+
+Here, we make a crucial assumption that simplifies our problem dramatically: the observations $E_A$, $E_B$, and $E_C$ are conditionally independent given $H$. That is:
+$$P(E_A, E_B, E_C \mid H) = P(E_A \mid H) \cdot P(E_B \mid H) \cdot P(E_C \mid H),$$
+and similarly for $\neg H$. This assumption allows us to avoid the exponential growth in the size of the conditional probability table that would otherwise occur if we modeled all interactions explicitly. Instead of specifying $2^3 = 8$ conditional probabilities for each possible combination of evidence states, we need only estimate 2 likelihoods for each piece of evidence:
+$P(E_i \mid H)$ and $\quad P(E_i \mid \neg H).$
+Thus, for $n$ evidence sources, we estimate $2n$ parameters rather than $2^n$. From this information we can compute any conditional probability. For example, we can write $$P(\neg E_A, E_B, \neg E_C \mid H) = (1-P(E_A \mid H)) \cdot P(E_B \mid H) \cdot (1-P(E_C \mid H)),$$
+
+\textbf{(how to do the Bayesian update)}
+
+\textbf{(state the general form)}
+
+\subsection{Modeling Correlation}
+
+In practice, there might be some other latent cause which violates our assumption of conditional independence. 
+\begin{quote}
+\begin{itemize}
+    \item Alice claims she saw an alien spaceship, Bob captured a grainy photo which might show the spaceship, and Charlie reports an unusual radar echo at the same time. 
+    \item Alice, Bob, and Charlie are all good friends and like to go to movies together. 
+    \item The movie \emph{E.T.} was playing in local theaters.
+\end{itemize}
+\end{quote}
+In this case, the observations $E_A$, $E_B$, and $E_C$ might exhibit correlation even when $H$ is false. If Alice says she saw a spaceship it might be that they all went to the movies the night before, which in turn makes $E_B$ and $E_C$ more probable.
+
+To model this properly, we may introduce explicit latent variables that act as common causes for the evidence nodes. For example, we might add a latent variable $L$ representing a ``shared cultural influence" or ``mass hysteria." The updated belief graph would then look like:
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.5cm, ->, >=Stealth]
+\node[draw, circle, thick, minimum size=7mm] (H) {$H$};
+\node[draw, rectangle, thick, left=of H] (EB) {$E_B$};
+\node[draw, rectangle, thick, above=of EB, yshift=-10mm] (EA) {$E_A$};
+\node[draw, rectangle, thick, below=of EB, yshift= 10mm] (EC) {$E_C$};
+\node[draw, rectangle, thick, left=of EB, xshift=-0mm] (L) {$L$};
+
+\draw (H) -- (EA);
+\draw (H) -- (EB);
+\draw (H) -- (EC);
+\draw (L) -- (EA);
+\draw (L) -- (EB);
+\draw (L) -- (EC);
+\end{tikzpicture}
+\end{center}
+
+In this extended model, each evidence node now depends on both the hypothesis $H$ and the latent factor $L$. This allows us to model correlated errors or shared reporting biases.
+
+In many practical situations, however, we may not have enough information to explicitly model such latent factors. Instead, we can approximate correlations by directly estimating joint conditional probabilities for subsets of evidence nodes where dependencies are suspected. For example, we might estimate
+$$P(E_A, E_B \mid H)$$
+directly rather than factoring it into $P(E_A \mid H) \cdot P(E_B \mid H)$.
+
+More generally, if we can estimate pairwise or higher-order conditional correlations, we can reconstruct the joint distribution using standard statistical relationships between marginals and covariances, as we will discuss shortly.
+
+\subsection{Incorporating Known Correlations}
+
+When we have access to additional information about correlations between evidence sources, we can partially relax the independence assumption without requiring full joint conditional probability tables.
+
+Suppose that for a pair of evidence nodes $E_A$ and $E_B$, we have already estimated:
+$P(E_A = 1 \mid H) = p_A, \quad P(E_B = 1 \mid H) = p_B,$
+and we also estimate the pairwise conditional correlation coefficient:
+$\rho_{AB} = \mathrm{Corr}(E_A, E_B \mid H).$
+
+From these values, we can directly compute the joint probability $P(E_A = 1, E_B = 1 \mid H)$ using:
+
+$$P(E_A = 1, E_B = 1 \mid H) = p_A p_B + \rho_{AB} \sqrt{p_A (1 - p_A) p_B (1 - p_B)}.$$
+
+This formula reconstructs the full joint distribution from the marginals and the correlation coefficient. Analogous calculations can be performed for any pair of evidence nodes where we have both marginal likelihoods and an estimate of their correlation.
+
+This allows us to incorporate correlation information without returning to an exponential number of parameters. For n evidence nodes, we require:
+\begin{itemize}
+\item 2 parameters per node: $P(E_i \mid H)$ and $P(E_i \mid \neg H)$;
+\item 1 parameter per correlated pair: $\rho_{ij}$.
+\end{itemize}
+
+The same approach applies separately under $\neg H$, where in principle the correlation coefficients may differ.
+
+\begin{center}
+\begin{tikzpicture}[node distance=1.5cm, ->, >=Stealth, every node/.style={thick}]
+
+% Hypothesis node
+\node[draw, circle, thick, minimum size=7mm] (H) {$H$};
+
+% Evidence nodes
+\node[draw, rectangle, thick, left=of H] (EB) {$E_B$};
+\node[draw, rectangle, thick, above=of EB, yshift=-6mm] (EA) {$E_A$};
+\node[draw, rectangle, thick, below=of EB, yshift=6mm] (EC) {$E_C$};
+
+% Causal arrows
+\draw (H) -- (EA);
+\draw (H) -- (EB);
+\draw (H) -- (EC);
+
+% Correlation edges (dashed)
+\draw[dashed, -] (EA) -- node[midway,left] {$\rho_{AB}$} (EB);
+\draw[dashed, -] (EB) -- node[midway,left] {$\rho_{BC}$} (EC);
+\draw[dashed, -, bend left=-75] (EA) to node[midway,above left] {$\rho_{AC}$} (EC);
+
+\end{tikzpicture}
+\end{center}
+
+\subsection{Forming Larger Networks}
+
+We have now developed the two fundamental building blocks required to construct larger belief graphs:
+
+\begin{itemize}
+\item First, we have shown how to handle \textbf{sequences of evidence}, where evidence passes through chains of intermediate claims (e.g. secondhand reports, nested testimonies). These structures naturally compose through marginalization along the causal chain, which can be elegantly formulated as matrix multiplication!
+\item Second, we have shown how to handle \textbf{multiple parallel sources of evidence} supporting or contesting the same claim. When the sources are conditionally independent, the Bayesian update simplifies to a product of likelihood ratios. When correlations exist between sources, we have introduced methods for incorporating pairwise correlation coefficients to avoid overcounting.
+\end{itemize}
+
+With these two core mechanisms in place, we are now able to construct arbitrary belief graphs by chaining and combining these structures. In principle, this framework can represent any finite directed acyclic graph of claims and evidence.
+
+The remaining challenges in building a practical system lie not in the mathematics itself, but in designing robust modules to operate on real-world data. Specifically, we will require:
+
+\begin{itemize}
+\item Clean and efficient implementations of the Bayesian update machinery described above.
+\item A module for assigning prior probabilities and likelihoods to evidence nodes—these may be elicited from experts, estimated statistically, or generated by machine learning models trained on historical data.
+\item A module for extracting atomic claims from raw textual or structured data sources, deduplicating redundant reports into canonical units of evidence.
+\item A module for assigning the edges of the belief graph—determining which claims provide evidence for which hypotheses, and capturing the correct causal structure.
+\item Strategies for detecting, estimating, and managing correlations between pieces of evidence—both residual correlations between atomic claims, and the much more severe issue of duplication, to which we now turn.
+\end{itemize}
+
+\section{Deduplication and Redundant Evidence}
+
+Thus far we have assumed that we are able to identify distinct, independent pieces of evidence relevant to a hypothesis. In practice, however, the evidence we gather from real-world data sources is often highly redundant. News articles frequently summarize the same press release. Social media posts share the same video. Personal testimonies may be based on hearing the same initial report. If treated naively, these duplicated pieces of evidence would artificially inflate the apparent weight of evidence and lead to overly confident posterior beliefs.
+
+\subsection{The problem of duplicate claims}
+
+The practical goal of this project is to ultimately construct belief graphs automatically, or semi-automatically, from real-world corpora such as news articles, social media, or public reports. In such data, duplication is ubiquitous: not only do multiple reports often refer to the same underlying fact, but they may also cite each other, directly or indirectly. This creates clusters of reports that are not independent, but are rather manifestations of the same atomic claim propagating through multiple sources.
+
+If we were to treat each report as an independent evidence node, the resulting belief graph would dramatically overestimate our confidence in many hypotheses. Deduplication is therefore not a peripheral concern, but a central challenge that must be addressed directly in order for such belief networks to be applied to real-world data.
+
+\subsection{Deduplication as correlation control}
+
+One natural way to view deduplication is as an extreme form of correlation. If two evidence nodes are reporting exactly the same underlying fact, then their correlation coefficient approaches $\rho \approx 1$. More generally, redundant or highly overlapping sources will exhibit very strong positive correlations.
+
+In practice, perfect duplication is rare; sources may differ slightly in wording, emphasis, or partial information. Therefore, rather than treating duplication as a binary question (duplicate or not), we may view it as a spectrum of correlation strength, with fully independent reports at $\rho = 0$, fully redundant reports at $\rho = 1$, and partially overlapping reports somewhere in between.
+
+\subsection{Atomic claims and clustering}
+
+A key strategy we propose is to deduplicate by clustering incoming reports into groups that correspond to what we might call \emph{atomic claims}. These are minimally redundant units of information, ideally corresponding to distinct physical facts or unique events in the world. Rather than assigning each raw report its own evidence node, we instead cluster reports into atomic claims, and attach a single evidence node to each cluster.
+
+The belief graph is then constructed at the level of these atomic claims, and the conditional probabilities $P(E_i \mid H)$ and $P(E_i \mid \neg H)$ are estimated based on the overall reliability of the cluster as a whole. This allows us to preserve the appropriate strength of evidence while avoiding double-counting redundant sources.
+
+\subsection{Remaining correlations}
+
+Even after deduplication into atomic claims, genuine correlation between evidence sources may still exist. For example, multiple independent sensors may fail together due to a common cause; eyewitnesses may share similar cognitive biases. The correlation structure described previously can still be applied to capture such residual dependencies between atomic claims.
+
+Thus, deduplication can be understood as the first and most critical layer of correlation control, serving to collapse redundancies at the source level, while higher-order correlations between atomic claims can be modeled using pairwise correlations $\rho_{ij}$ where appropriate.
+
+
+\section{Parallels with Neural Networks}
+
+While the belief graphs developed in this work are firmly rooted in classical Bayesian inference, there is a structural analogy to neural networks that may provide helpful intuition. However, this analogy must be drawn carefully, as it applies only after certain transformations have been performed.
+
+\subsection{Chains of belief marginalization resemble layers}
+
+When we consider chains of claims and evidence (e.g. secondhand reports), we marginalize over intermediate nodes using the law of total probability:
+$$P(H \mid E_1) = \sum_{E_2} P(H \mid E_2) \cdot P(E_2 \mid E_1).$$
+This composition can be written as a matrix multiplication of posterior probability vectors:
+$$\vec{P}(H \mid E_1) = T_{H \gets E_2} \cdot T_{E_2 \gets E_1} \cdot \vec{P}(E_1),$$
+where each matrix operates in the \textit{posterior} direction. This forward composition of marginalization resembles how neural network layers compose via matrix multiplication.
+
+\subsection{Log-odds space yields additive updates}
+
+The most direct parallel arises when we work in terms of log-odds. For binary hypotheses, Bayesian updates take the form:
+$$\log O(H \mid \text{evidence}) = \log O(H) + \sum_i \log \frac{P(E_i \mid H)}{P(E_i \mid \neg H)}.$$
+In this formulation:
+\begin{itemize}
+\item The prior log-odds $\log O(H)$ plays the role of a \textbf{bias term}.
+\item Each piece of evidence contributes a \textbf{log-likelihood ratio (LLR)}, which acts as a weight added to the log-odds.
+\item The belief update reduces to a simple additive rule, similar to weighted sums in neural networks.
+\end{itemize}
+
+\subsection{Multiple evidence sources are additive, not weighted sums}
+
+Importantly, while neural networks compute weighted sums of continuous inputs, our framework sums likelihood ratios derived from the evidence itself. There are no free parameters (weights) in this sum: each likelihood ratio is determined by the physics or statistics of the situation, not by optimization.
+
+Thus, when multiple pieces of independent evidence support a hypothesis, they contribute log-likelihood ratios additively. This corresponds to adding “weight” to the belief, but not in the same sense as multiple neurons combining inputs through trainable weights.
+
+\subsection{Sigmoid as activation function}
+
+Finally, log-odds may be converted back to standard probability space via:
+$$P(H \mid \text{evidence}) = \frac{O(H \mid \text{evidence})}{1 + O(H \mid \text{evidence})},$$
+which is equivalent to applying the logistic sigmoid function to the log-odds:
+$$P = \sigma(\log O).$$
+Thus, while log-odds are additive, the final probability is always bounded in [0,1] via this nonlinearity, much like neural network activations.
+
+\subsection{The limited scope of the analogy}
+
+It is important to emphasize that while these structural parallels exist, belief graphs remain fundamentally different from neural networks in two key respects:
+\begin{itemize}
+\item All quantities have explicit probabilistic interpretations grounded in Bayes’ theorem.
+\item The parameters (likelihoods, priors, correlations) are estimated directly, rather than being learned through gradient descent.
+\end{itemize}
+
+Nonetheless, this analogy to neural networks may offer helpful intuitions for designing modular, compositional, and scalable implementations of belief graph systems.
+
+
+\end{document}
